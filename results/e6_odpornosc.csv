@@ -1,0 +1,25 @@
+image,k,channel,payload_bits,ber,ber_bit1,ber_bit0,frame
+obraz,1,bez_zmian,2358792,0.0,-,0.0,OK
+obraz,1,PNG,2358792,0.0,-,0.0,OK
+obraz,1,JPEG95,2358792,0.49978,-,0.49978,blad: Bad header
+obraz,1,JPEG75,2358792,0.5001,-,0.5001,blad: Bad header
+obraz,2,bez_zmian,4717584,0.0,0.0,0.0,OK
+obraz,2,PNG,4717584,0.0,0.0,0.0,OK
+obraz,2,JPEG95,4717584,0.49671,0.49396,0.49946,blad: Bad header
+obraz,2,JPEG75,4717584,0.49963,0.49921,0.50005,blad: Bad header
+texture,1,bez_zmian,131072,0.0,-,0.0,OK
+texture,1,PNG,131072,0.0,-,0.0,OK
+texture,1,JPEG95,131072,0.50307,-,0.50307,blad: Bad header
+texture,1,JPEG75,131072,0.49846,-,0.49846,blad: Bad header
+texture,2,bez_zmian,262144,0.0,0.0,0.0,OK
+texture,2,PNG,262144,0.0,0.0,0.0,OK
+texture,2,JPEG95,262144,0.49593,0.49192,0.49995,blad: Bad header
+texture,2,JPEG75,262144,0.50068,0.5012,0.50015,blad: Bad header
+gradient,1,bez_zmian,131072,0.0,-,0.0,OK
+gradient,1,PNG,131072,0.0,-,0.0,OK
+gradient,1,JPEG95,131072,0.39804,-,0.39804,blad: Bad header
+gradient,1,JPEG75,131072,0.49043,-,0.49043,blad: Bad header
+gradient,2,bez_zmian,262144,0.0,0.0,0.0,OK
+gradient,2,PNG,262144,0.0,0.0,0.0,OK
+gradient,2,JPEG95,262144,0.41846,0.3327,0.50421,blad: Bad header
+gradient,2,JPEG75,262144,0.48497,0.46149,0.50845,blad: Bad header
