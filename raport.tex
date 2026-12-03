@@ -1,0 +1,590 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[polish]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{results/figures/}}
+\captionsetup{font=small,labelfont=bf}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\dB}{\,dB}
+\newcommand{\bpp}{\,bpp}
+
+\title{Porównanie steganografii LSB-1 i LSB-2\\[4pt]
+\large Cyfrowe znaki wodne i steganografia\\
+Konrad Ćwięka, Dawid  Węcirz}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\tableofcontents
+
+%======================================================================
+\section{Cel}
+%======================================================================
+
+Celem projektu jest ilościowa odpowiedź na pytanie: \emph{jak liczba
+podmienianych najmłodszych bitów na próbkę wpływa na kompromis między
+pojemnością, jakością obrazu, wykrywalnością i odpornością na kanał?}
+
+Projekt stosuje zasadę „jednej zmiany”. Metodą bazową jest sekwencyjne LSB-1
+z laboratorium~1, z ramką uwierzytelnioną przez HMAC-SHA256. Wariant
+porównywany, LSB-2, różni się wyłącznie liczbą bitów zapisywanych w jednej
+próbce. Format ramki, kolejność osadzania, zbiory danych, metryki
+i detektory są dla obu metod identyczne. Dzięki temu różnice w wynikach
+można przypisać tej jednej zmianie.
+
+\begin{table}[H]
+\centering
+\caption{Założenia projektu (checkpoint).}
+\begin{tabular}{>{\bfseries}l p{0.68\textwidth}}
+\toprule
+Problem & wpływ liczby bitów $k$ na kompromis pojemność -- jakość --
+wykrywalność -- odporność \\
+Metoda bazowa & LSB-1: sekwencyjna podmiana 1 bitu na próbkę (Lab~1) z ramką HMAC-SHA256 \\
+Jedna zmiana & LSB-2: podmiana 2 najmłodszych bitów, $x' = (x \mathbin{\&} \mathtt{0xFC}) \mathbin{|} s$ \\
+Kanały & bez zmian, PNG, JPEG $q=95$, JPEG $q=75$ (Lab~1, Lab~2) \\
+Metryki & MSE, PSNR, SSIM, $\max|\Delta|$; BER i weryfikacja HMAC; TPR/FPR detektora z Lab~3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Przed eksperymentami sformułowaliśmy cztery hipotezy:
+\begin{itemize}
+  \item[\textbf{H1}] Przy równym ładunku LSB-2 daje niższy PSNR niż LSB-1,
+        teoretycznie o $\approx 4$\dB.
+  \item[\textbf{H2}] Artefakty LSB-2 są bardziej widoczne na gładkich obszarach obrazu.
+  \item[\textbf{H3}] Obie metody są wykrywalne przez detektory histogramowe,
+        a kierunek różnicy między nimi nie jest oczywisty.
+  \item[\textbf{H4}] Obie metody są kruche wobec kompresji JPEG.
+\end{itemize}
+
+%======================================================================
+\section{Metoda}
+%======================================================================
+
+\subsection{Osadzanie LSB-$k$}
+
+Niech $x \in \{0,\dots,255\}$ będzie wartością próbki. Próbka to piksel
+w obrazie w skali szarości albo jedna składowa R, G lub B w obrazie
+kolorowym. Niech $s \in \{0,\dots,2^k-1\}$ będzie $k$-bitowym symbolem
+wiadomości. Osadzanie zapisuje się jako
+\begin{equation}
+  x' = \bigl(x \mathbin{\&} \lnot(2^k-1)\bigr) \mathbin{|} s ,
+  \qquad k \in \{1,2\}.
+  \label{eq:embed}
+\end{equation}
+Dla $k=1$ maska to \code{0xFE}, a dla $k=2$ to \code{0xFC}. Odczyt jest
+operacją odwrotną: $s = x' \mathbin{\&} (2^k-1)$.
+
+Osadzanie jest \emph{sekwencyjne}. Bity wiadomości grupujemy w symbole
+$k$-bitowe, zaczynając od najstarszego bitu (MSB-first). Symbole wpisujemy
+w kolejne próbki w porządku wierszowym, a w obrazie RGB kolejno w składowe
+R, G, B każdego piksela. Metoda nie używa klucza ani permutacji pozycji.
+Obraz wejściowy jest najpierw kopiowany, więc oryginał nie jest modyfikowany.
+Implementacja: \code{src/lsb.py} (\code{embed\_lsb\_k}, \code{extract\_lsb\_k}).
+
+\subsection{Pojemność i ramka}
+
+Obraz o $N$ próbkach mieści $kN$ bitów surowych. Wiadomość jest opakowana
+w ramkę z laboratorium~1 (\code{src/framing.py}):
+\begin{center}
+\code{STG1} (4\,B) \;|\; długość (4\,B) \;|\; ładunek \;|\; HMAC-SHA256 (32\,B)
+\end{center}
+Narzut ramki wynosi 40\,B, więc pojemność użytkowa to $\lfloor kN/8\rfloor - 40$
+bajtów. Ramka odpowiada na dwa pytania: gdzie kończy się wiadomość i czy
+dotarła nienaruszona. Znacznik \code{STG1} i ograniczenie pola długości do
+pojemności obrazu odrzucają obraz bez wiadomości albo uszkodzony już na
+nagłówku. HMAC wykrywa zmianę nawet jednego bitu ładunku. Ramka
+uwierzytelnia dane, ale ich \emph{nie szyfruje}.
+
+\subsection{Model teoretyczny zniekształcenia}
+\label{sec:teoria}
+
+Zakładamy losowy ładunek i równomierny rozkład najmłodszych bitów covera.
+Niech $\Delta = x' - x$.
+
+\paragraph{LSB-1.} Z prawdopodobieństwem $\tfrac12$ bit już się zgadza
+i $\Delta=0$. W przeciwnym razie $|\Delta|=1$. Stąd
+$\mathbb{E}[\Delta^2] = 0{,}5$, i to dla \emph{każdego} covera, bo dla
+każdej wartości bitu prawdopodobieństwo zmiany wynosi $\tfrac12$.
+
+\paragraph{LSB-2.} Mamy $\Delta = s - a$, gdzie $a = x \bmod 4$, a $s$ ma
+rozkład jednostajny na $\{0,1,2,3\}$. Jeśli $a$ też jest jednostajne, to
+$\mathbb{E}[\Delta^2] = \operatorname{Var}(s) + \operatorname{Var}(a) =
+1{,}25 + 1{,}25 = 2{,}5$, a $\max|\Delta| = 3$. Próbka zmienia się
+z prawdopodobieństwem $\tfrac34$. Jeśli rozkład reszt $a$ nie jest
+jednostajny, wynik zależy od covera:
+\begin{equation}
+  \mathbb{E}[\Delta^2 \mid a] = \tfrac14\sum_{s=0}^{3}(s-a)^2 =
+  \begin{cases} 3{,}5, & a \in \{0,3\},\\ 1{,}5, & a\in\{1,2\}. \end{cases}
+  \label{eq:reszty}
+\end{equation}
+
+\paragraph{MSE i PSNR.} Przy ładunku $r$ bitów na próbkę (bpp) modyfikujemy
+ułamek $r/k$ próbek, więc
+\begin{equation}
+  \mathrm{MSE}_1 = 0{,}5\,r, \qquad \mathrm{MSE}_2 = \tfrac{2{,}5}{2}\,r = 1{,}25\,r,
+  \qquad \mathrm{PSNR} = 10\log_{10}\frac{255^2}{\mathrm{MSE}} .
+\end{equation}
+Przy pełnym wypełnieniu otrzymujemy 51,14\dB{} dla LSB-1 ($r=1$) i 44,15\dB{}
+dla LSB-2 ($r=2$). Przy równym ładunku przewaga LSB-1 wynosi
+$10\log_{10}(\mathbb{E}[\Delta^2_{\mathrm{LSB\text{-}2}}]/2 \,/\, 0{,}5)
+= 10\log_{10}\mathbb{E}[\Delta^2_{\mathrm{LSB\text{-}2}}]$, czyli
+$3{,}98$\dB{} dla przypadku jednostajnego.
+
+\begin{table}[H]
+\centering
+\caption{Porównanie teoretyczne obu metod.}
+\begin{tabular}{lcc}
+\toprule
+ & LSB-1 & LSB-2 \\
+\midrule
+Reguła & $x' = (x \mathbin{\&} \mathtt{0xFE}) \mathbin{|} b$ & $x' = (x \mathbin{\&} \mathtt{0xFC}) \mathbin{|} (b_1b_0)_2$ \\
+Pojemność surowa & $N$ bitów & $2N$ bitów \\
+$\max|\Delta|$ & 1 & 3 \\
+$P(\text{zmiana użytej próbki})$ & $1/2$ & $3/4$ \\
+$\mathbb{E}[\Delta^2]$ na użytą próbkę & 0,5 & 2,5 \\
+MSE przy ładunku $r$\bpp & $0{,}5\,r$ & $1{,}25\,r$ \\
+PSNR przy pełnym wypełnieniu & 51,14\dB & 44,15\dB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metryki}
+
+Metryki są zaimplementowane w \code{src/metrics.py}:
+\begin{itemize}
+  \item \textbf{MSE / PSNR}. Różnicę liczymy w \code{float64}, żeby uniknąć
+        przepełnienia \code{uint8}.
+  \item \textbf{SSIM}. Wersja uproszczona z jednorodnym oknem $7\times7$
+        (\code{scipy.ndimage.uniform\_filter}), dla RGB uśredniona po
+        kanałach. Służy tylko do porównań względnych.
+  \item \textbf{$\max|\Delta|$} i liczba zmienionych próbek.
+  \item \textbf{BER}: odsetek błędnie odczytanych bitów. Dla LSB-2
+        liczony także osobno dla bitu~1 i bitu~0 symbolu.
+  \item \textbf{TPR, FPR, accuracy} detektorów.
+\end{itemize}
+
+\subsection{Detektory steganalityczne}
+
+Detektory są zaimplementowane w \code{src/steganalysis.py}. Niech $h[v]$
+oznacza histogram wartości obrazu, a $N$ liczbę próbek.
+\begin{itemize}
+  \item \textbf{pair\_balance} (Lab~3). Losowy najmłodszy bit wyrównuje
+        liczności par wartości $(2i, 2i+1)$:
+        \[ S_{\text{pair}} = 1 - \frac{1}{N}\sum_{i=0}^{127}\bigl|h[2i]-h[2i+1]\bigr| \in [0,1]. \]
+  \item \textbf{quad\_balance}. Rozszerzenie ukierunkowane na LSB-2, które
+        mierzy wyrównanie czwórek $(4i,\dots,4i+3)$:
+        \[ D = \sum_{i=0}^{63}\sum_{j=4i}^{4i+3}\bigl|h[j]-\bar h_i\bigr|,\qquad
+           S_{\text{quad}} = 1 - \frac{D}{1{,}5\,N} \in [0,1], \]
+        gdzie $\bar h_i$ to średnia czwórki. Wartość $1{,}5N$ to maksimum $D$,
+        osiągane, gdy cała czwórka trafia do jednego kubełka.
+\end{itemize}
+Decyzja ma postać $S \ge \tau \Rightarrow$ stego. Próg $\tau$ wyznaczamy
+\emph{wyłącznie} na coverach z grupy \code{calibration} tak, żeby
+$\mathrm{FPR} \le 10\%$. Przy 20 coverach dopuszczamy więc najwyżej 2
+fałszywe alarmy. Następnie próg zamrażamy. Ustawiamy go tuż nad trzecim
+najwyższym wynikiem covera (\code{np.nextafter}).
+
+\subsection{Kanały}
+
+Kanały są zaimplementowane w \code{src/channels.py}: obraz bez zmian, zapis
+i odczyt PNG (bezstratny) oraz JPEG z jakością 95 i 75. Konwersja odbywa się
+w pamięci (\code{BytesIO}, Pillow).
+
+\subsection{Weryfikacja implementacji}
+
+Zestaw 11 testów kontraktowych (\code{tests/test\_contract.py}) sprawdza:
+\begin{itemize}
+  \item odczyt bez błędów (BER $=0$) dla $k=1,2$, w tym nieparzystą liczbę bitów przy $k=2$,
+  \item znane wartości wyjściowe,
+  \item nienaruszalność obrazu wejściowego,
+  \item ograniczenie $\max|\Delta|\le 2^k-1$,
+  \item granicę pojemności i odrzucanie niepoprawnych wejść,
+  \item poprawny odczyt ramki i wykrycie zmiany pojedynczego bitu przez HMAC,
+  \item $\mathrm{PSNR}=\infty$ dla identycznych obrazów i błąd przy różnych długościach w BER,
+  \item zgodność $k=1$ z referencyjnym \code{lab1/lab1.py}.
+\end{itemize}
+Wszystkie testy zostały zaliczone.
+
+%======================================================================
+\section{Dane}
+%======================================================================
+
+Wszystkie obrazy pochodzą z materiałów laboratoryjnych (tab.~\ref{tab:dane}).
+Obrazy stego dla steganalizy generujemy sami z coverów Lab~3. Gotowych
+plików stego z Lab~3 nie używamy, bo nie wiadomo, jaką metodą i jakim
+ładunkiem powstały, więc nie dałoby się ich porównać z naszymi metodami.
+
+\begin{table}[H]
+\centering
+\caption{Zbiory danych.}
+\label{tab:dane}
+\begin{tabular}{llrrp{5.4cm}}
+\toprule
+Obraz & Typ & Rozmiar & $N$ & Charakter \\
+\midrule
+\code{obraz} (Lab 1) & RGB & $1448\times1086$ & 4\,717\,584 & naturalne zdjęcie \\
+\code{texture} (Lab 2) & L & $512\times512$ & 262\,144 & tekstura, niskie bity niemal jednostajne \\
+\code{edges} (Lab 2) & L & $512\times512$ & 262\,144 & krawędzie, 6 wartości, wszystkie parzyste \\
+\code{gradient} (Lab 2) & L & $512\times512$ & 262\,144 & gładki gradient \\
+\code{kwadrat0--3} (Lab 1) & RGB & $1254\times1254$ & 4\,717\,548 & syntetyczne, 8--9 różnych wartości \\
+covery Lab 3 & L & $128\times128$ & 16\,384 & 60 obrazów: rodzina A (\code{calibration}, \code{same\_test}), rodzina B (\code{shifted\_test}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Rozkład dwóch najmłodszych bitów covera wpływa na zniekształcenie LSB-2
+(wzór~\ref{eq:reszty}). Dlatego mierzymy go osobno (tab.~\ref{tab:reszty}).
+
+\begin{table}[H]
+\centering
+\caption{Rozkład reszt $x \bmod 4$ i wynikające z niego $\mathbb{E}[\Delta^2]$ dla LSB-2.}
+\label{tab:reszty}
+\begin{tabular}{lrrrrr}
+\toprule
+Obraz & $a=0$ & $a=1$ & $a=2$ & $a=3$ & $\mathbb{E}[\Delta^2]$ \\
+\midrule
+\code{texture}  & 25,1\% & 25,0\% & 25,1\% & 24,8\% & 2,50 \\
+\code{edges}    & 48,7\% & 0\%    & 51,3\% & 0\%    & 2,47 \\
+\code{kwadrat0} & 18,9\% & 52,1\% & 26,5\% & 2,5\%  & 1,93 \\
+\code{kwadrat1} & 3,7\%  & 17,2\% & 49,4\% & 29,7\% & 2,17 \\
+\code{kwadrat2} & 16,2\% & 19,2\% & 32,9\% & 31,6\% & 2,46 \\
+\code{kwadrat3} & 51,8\% & 18,4\% & 2,4\%  & 27,4\% & 3,08 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Odtwarzalność.} Ładunki są pseudolosowe, z ziarnem
+\code{SEED = 2026}. W eksperymencie E5 generator jest inicjalizowany krotką
+$(\text{SEED}, \text{id obrazu}, k, \lfloor 100r \rfloor)$, więc każdy obraz
+stego da się odtworzyć niezależnie od pozostałych. Wszystkie wyniki
+powstają poleceniem \code{python -m src.experiments} i są zapisywane w
+\code{results/} (pliki CSV i rysunki).
+
+%======================================================================
+\section{Eksperymenty}
+%======================================================================
+
+\begin{table}[H]
+\centering
+\caption{Plan eksperymentów.}
+\begin{tabular}{l p{0.38\textwidth} p{0.36\textwidth}}
+\toprule
+Id & Przebieg & Wynik \\
+\midrule
+E1 & pojemność surowa i użytkowa dla każdego obrazu i $k$ & \code{e1\_pojemnosc.csv} \\
+E2 & losowy ładunek $r \in \{0{,}1;\,0{,}25;\,0{,}5;\,0{,}75;\,1{,}0\}$\bpp,
+     dla LSB-2 dodatkowo do 2,0\bpp; pomiar i teoria & \code{e2\_jakosc.csv}, \code{e2\_rowny\_ladunek.csv}, wykres PSNR($r$) \\
+E3 & obrazy różnicowe, płaszczyzny bitowe, powiększenie z rozciągniętym kontrastem & rysunki \code{e3\_*} \\
+E4 & histogram w oknie 32 wartości wokół mody (pełne wypełnienie) & rysunki \code{e4\_*} \\
+E5 & steganaliza: 60 coverów Lab~3, $r \in \{0{,}1;\,0{,}4;\,0{,}8;\,1{,}6\}$\bpp,
+     progi z \code{calibration}, ocena na \code{same\_test} i \code{shifted\_test} &
+     \code{e5\_steganaliza.csv}, \code{e5\_wyniki\_detektorow.csv} \\
+E6 & ładunek 50\% pojemności oraz ramka z HMAC, przepuszczone przez 4 kanały &
+     \code{e6\_odpornosc.csv} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+W E5 każdy z 20 coverów danej grupy daje jeden obraz stego dla każdej pary
+(metoda, ładunek). Ładunek 1,6\bpp{} jest dostępny tylko dla LSB-2. W E6
+mierzymy BER na losowym ładunku i osobno sprawdzamy, czy ramkę z wiadomością
+UTF-8 da się odczytać i zweryfikować.
+
+%======================================================================
+\section{Wyniki}
+%======================================================================
+
+\subsection{E1 --- Pojemność}
+
+\begin{table}[H]
+\centering
+\caption{Pojemność surowa i użytkowa (po odjęciu 40\,B ramki).}
+\begin{tabular}{lrrrrr}
+\toprule
+Obraz & $N$ & LSB-1 [bit] & LSB-2 [bit] & LSB-1 [B] & LSB-2 [B] \\
+\midrule
+\code{obraz} & 4\,717\,584 & 4\,717\,584 & 9\,435\,168 & 589\,658 & 1\,179\,356 \\
+\code{texture}/\code{edges}/\code{gradient} & 262\,144 & 262\,144 & 524\,288 & 32\,728 & 65\,496 \\
+\code{kwadrat0--3} & 4\,717\,548 & 4\,717\,548 & 9\,435\,096 & 589\,653 & 1\,179\,347 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Pojemność surowa LSB-2 jest dokładnie dwukrotnie większa. Pojemność użytkowa
+rośnie nieco bardziej ($65\,496/32\,728 = 2{,}0012$), bo stały narzut ramki
+stanowi mniejszą część większej pojemności.
+
+\subsection{E2 --- Jakość obrazu}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/e2_psnr_vs_bpp.png}
+\caption{PSNR w funkcji ładunku dla obu metod. Linie przerywane to model
+teoretyczny z rozdz.~\ref{sec:teoria}.}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Pełne wypełnienie, obraz \code{texture}.}
+\begin{tabular}{lrrrrrr}
+\toprule
+Metoda & bpp & MSE & PSNR [dB] & PSNR teoria [dB] & SSIM & $\max|\Delta|$ \\
+\midrule
+LSB-1 & 1,0 & 0,4992 & 51,148 & 51,141 & 0,99940 & 1 \\
+LSB-2 & 2,0 & 2,4931 & 44,163 & 44,151 & 0,99701 & 3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Równy ładunek: różnica $\mathrm{PSNR}_{\mathrm{LSB\text{-}1}} - \mathrm{PSNR}_{\mathrm{LSB\text{-}2}}$ [dB].
+Ostatnia kolumna podaje przewidywanie $10\log_{10}\mathbb{E}[\Delta^2]$ z tab.~\ref{tab:reszty}.}
+\label{tab:rowny}
+\begin{tabular}{lrrrr}
+\toprule
+Obraz & 0,1\bpp & 0,5\bpp & 1,0\bpp & przewidywanie \\
+\midrule
+\code{obraz}    & 3,98 & 3,95 & 3,96 & 3,98 \\
+\code{texture}  & 4,00 & 3,99 & 3,98 & 3,98 \\
+\code{gradient} & 3,92 & 3,95 & 3,99 & 3,98 \\
+\code{edges}    & 4,10 & 3,77 & 3,71 & 3,93 \\
+\code{kwadrat0} & 2,72 & 3,06 & 3,04 & 2,86 \\
+\code{kwadrat1} & 3,57 & 3,10 & 3,16 & 3,37 \\
+\code{kwadrat2} & 4,04 & 3,82 & 3,82 & 3,91 \\
+\code{kwadrat3} & 4,79 & 5,06 & 5,07 & 4,89 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Obserwacje:
+\begin{itemize}
+  \item LSB-1 osiąga 51,14\dB{} na każdym obrazie przy pełnym wypełnieniu,
+        bo $\mathbb{E}[\Delta^2]=0{,}5$ nie zależy od covera.
+  \item Na obrazach o jednostajnych niskich bitach (\code{obraz},
+        \code{texture}, \code{gradient}) pomiary zgadzają się z teorią
+        z dokładnością do $\pm 0{,}02$\dB. Przewaga LSB-1 przy równym
+        ładunku wynosi $\approx 3{,}98$\dB.
+  \item Przy równym ładunku LSB-2 modyfikuje mniej próbek, np. dla
+        \code{texture} przy 1\bpp{} 98\,217 zamiast 130\,862. Mimo to ma
+        wyższe MSE, bo pojedyncza zmiana jest większa.
+  \item Na obrazach \code{kwadrat*} wynik LSB-2 zależy od rozkładu reszt.
+        \code{kwadrat0} ma przewagę reszt środkowych ($a=1$), więc LSB-2
+        traci tylko $\approx 3$\dB. \code{kwadrat3} ma przewagę reszt
+        skrajnych ($a\in\{0,3\}$, łącznie 79\%), więc traci $\approx 5$\dB.
+        Pozostałe odchylenie od przewidywania i zależność od ładunku na
+        \code{edges} wynikają z osadzania sekwencyjnego. Przy małym ładunku
+        zmieniane są tylko górne wiersze obrazu, których rozkład reszt
+        różni się od rozkładu całego obrazu.
+  \item SSIM maleje w tym samym kierunku. Najsilniej na gładkim
+        \code{gradient}: 0,9918 (LSB-1, 1\bpp) wobec 0,9646 (LSB-2, 2\bpp).
+\end{itemize}
+
+\subsection{E3 --- Wizualizacja}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/e3_zoom_gradient.png}
+\caption{Powiększony fragment $48\times48$ obrazu \code{gradient} z kontrastem rozciągniętym na
+zakres 128--147: cover, LSB-1 (1\bpp) i LSB-2 (2\bpp).}
+\end{figure}
+
+LSB-1 zachowuje regularne pasy gradientu i dodaje tylko lekki szum $\pm1$.
+LSB-2 zaciera granice pasów, bo szum $\pm3$ jest szerszy niż jeden stopień
+gradientu. Na płaszczyznach bitowych LSB-2 zamienia w szum także
+płaszczyznę bitu~1, która w coverze gradientu ma wyraźną strukturę. Bez
+rozciągania kontrastu zmiana o $\pm3$ to ok.\ 1\% zakresu jasności. Nie
+przeprowadziliśmy testu percepcyjnego.
+
+\subsection{E4 --- Histogram}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/e4_histogram_kwadrat0.png}
+\caption{Histogram \code{kwadrat0} w oknie 32 wartości wokół mody (pełne
+wypełnienie): cover, LSB-1, LSB-2. Pionowe linie oznaczają granice czwórek $4i$.}
+\end{figure}
+
+Cover ma nierówne słupki dla wartości 176--179. LSB-1 wyrównuje pary
+(176,\,177) i (178,\,179), ale same pary nadal się od siebie różnią. LSB-2
+wyrównuje całą czwórkę 176--179. Na \code{edges}, który ma wyłącznie
+wartości parzyste, LSB-1 dopełnia każdą wartość jej nieparzystą sąsiadką,
+a LSB-2 rozkłada ją na całą czwórkę. Na naturalnym \code{obraz} efekt jest
+słabszy, bo histogram covera jest już gładki.
+
+\subsection{E5 --- Steganaliza}
+
+Progi zamrożone po kalibracji: $\tau_{\text{pair}} = 0{,}640869$ oraz
+$\tau_{\text{quad}} = 0{,}759216$. Na \code{same\_test} oba detektory mają
+$\mathrm{FPR}=0{,}15$ (3 fałszywe alarmy na 20 coverów).
+
+\begin{table}[H]
+\centering
+\caption{\code{same\_test}: TPR obu detektorów (identyczne decyzje)
+i odsetek zmodyfikowanych próbek.}
+\label{tab:e5}
+\begin{tabular}{rrrrr}
+\toprule
+bpp & TPR LSB-1 & TPR LSB-2 & accuracy LSB-1 / LSB-2 & zmienione próbki LSB-1 / LSB-2 \\
+\midrule
+0,1 & 0,25 & 0,15 & 0,550 / 0,500 & 10\% / 5\% \\
+0,4 & 0,60 & 0,30 & 0,725 / 0,575 & 40\% / 20\% \\
+0,8 & 1,00 & 0,60 & 0,925 / 0,725 & 80\% / 40\% \\
+1,6 & ---  & 1,00 & --- / 0,925   & --- / 80\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.48\textwidth]{figures/e5_rozklady.png}\hfill
+\includegraphics[width=0.48\textwidth]{figures/e5_tpr_vs_bpp.png}
+\caption{Lewo: rozkłady wyników obu detektorów dla coverów i stego, osobno dla
+\code{same\_test} i \code{shifted\_test}.
+Prawo: TPR w funkcji ładunku.}
+\end{figure}
+
+Obserwacje:
+\begin{itemize}
+  \item \textbf{Przy równym ładunku LSB-2 jest trudniej wykrywalny.}
+        W porównywalnych punktach TPR dla LSB-2 przy $r$\bpp{} jest dokładnie
+        równy TPR dla LSB-1 przy $r/2$\bpp: $0{,}8 \leftrightarrow 0{,}4$
+        daje 0,60, a $1{,}6 \leftrightarrow 0{,}8$ daje 1,00. Detektor reaguje
+        na odsetek zmodyfikowanych próbek, a nie na liczbę ukrytych bitów.
+  \item \code{quad\_balance} podjął dokładnie te same decyzje co
+        \code{pair\_balance}. Przy osadzaniu sekwencyjnym oba wskaźniki
+        mierzą w praktyce to samo, czyli odsetek próbek z losowymi niskimi
+        bitami.
+  \item Na \code{shifted\_test} detektory zawodzą: covery rodziny B mają
+        $S_{\text{pair}} \in [0{,}931;\,0{,}947]$, a covery rodziny A
+        mieszczą się w przedziale 0,20--0,72. Każdy czysty obraz B
+        przekracza więc próg ($\mathrm{FPR}=1{,}00$, accuracy $=0{,}50$).
+        To problem przesunięcia domeny i dotyczy obu metod jednakowo.
+\end{itemize}
+
+\subsection{E6 --- Odporność na kanał}
+
+\begin{table}[H]
+\centering
+\caption{BER po przejściu przez kanał (ładunek 50\% pojemności). Ramka po
+kanałach bezstratnych: odczyt poprawny; po JPEG: błąd nagłówka (brak \code{STG1}).}
+\begin{tabular}{llrrrr}
+\toprule
+Obraz & Metoda & bez zmian & PNG & JPEG 95 & JPEG 75 \\
+\midrule
+\code{obraz}    & LSB-1 & 0 & 0 & 0,500 & 0,500 \\
+\code{obraz}    & LSB-2 & 0 & 0 & 0,497 & 0,500 \\
+\code{texture}  & LSB-1 & 0 & 0 & 0,503 & 0,498 \\
+\code{texture}  & LSB-2 & 0 & 0 & 0,496 & 0,501 \\
+\code{gradient} & LSB-1 & 0 & 0 & 0,398 & 0,490 \\
+\code{gradient} & LSB-2 & 0 & 0 & 0,418 & 0,485 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Kanały bezstratne nie wprowadzają błędów. Po JPEG BER $\approx 0{,}5$, więc
+odczyt jest losowy, a ramka zostaje odrzucona już na nagłówku. Jedyny ślad
+informacji pojawia się na gładkim \code{gradient} przy JPEG 95: bit~1
+symbolu LSB-2 ma tam BER 0,333, a bit~0 0,504. Starszy bit przetrwa
+częściej, ale to za mało do odzyskania wiadomości.
+
+\subsection{Podsumowanie wyników}
+
+\begin{table}[H]
+\centering
+\caption{Zestawienie kryteriów.}
+\begin{tabular}{p{5.2cm} p{6.2cm} l}
+\toprule
+Kryterium & Wynik & Lepsza \\
+\midrule
+Pojemność & $2N$ wobec $N$ bitów & LSB-2 \\
+Jakość, pełne wypełnienie & 44,2 wobec 51,1\dB & LSB-1 (+7\dB) \\
+Jakość, równy ładunek & $\approx 4$\dB{} różnicy (2,7--5,1\dB{} na obrazach syntetycznych) & LSB-1 \\
+Widoczność na gładkich obszarach & szum $\pm3$ zaciera stopnie gradientu & LSB-1 \\
+Wykrywalność histogramowa, równy ładunek & $\mathrm{TPR}_2(r) = \mathrm{TPR}_1(r/2)$ & LSB-2 \\
+Odporność na JPEG & BER $\approx 0{,}5$ dla obu & remis \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%======================================================================
+\section{Wnioski}
+%======================================================================
+
+\begin{enumerate}
+  \item \textbf{H1 potwierdzona.} LSB-2 podwaja pojemność kosztem
+        ok.\ 7\dB{} PSNR przy pełnym wypełnieniu i ok.\ 4\dB{} przy równym
+        ładunku. Model $\mathbb{E}[\Delta^2]$ przewiduje wyniki z dokładnością
+        do setnych części decybela, gdy niskie bity covera są jednostajne.
+  \item \textbf{H2 potwierdzona częściowo.} Na gładkich obszarach artefakty
+        LSB-2 są wyraźnie silniejsze, co widać w SSIM i w płaszczyźnie bitu~1,
+        ale gołym okiem dopiero po rozciągnięciu kontrastu.
+  \item \textbf{H3.} Obie metody są wykrywalne, ale kierunek różnicy jest
+        odwrotny niż w intuicji „więcej bitów to łatwiejsze wykrycie”.
+        Przy równym ładunku LSB-2 jest wykrywany rzadziej, bo zmienia
+        o połowę mniej próbek. Przy równej liczbie zmienionych próbek obie
+        metody są dla tych detektorów równoważne.
+  \item \textbf{H4 potwierdzona.} Żadna z metod nie przenosi danych przez
+        JPEG. W kanałach stratnych potrzebne są metody w dziedzinie
+        transformaty, np.\ DCT z Lab~2.
+  \item Wybór metody zależy od tego, przed kim ukrywamy wiadomość. Przed
+        obserwatorem patrzącym na obraz lepiej chroni LSB-1. Przed prostą
+        steganalizą histogramu przy tym samym ładunku lepiej chroni LSB-2.
+        Na obrazach gładkich i syntetycznych LSB-2 jest ryzykowny, bo jego
+        jakość zależy od rozkładu niskich bitów covera (rozrzut 2,7--5,1\dB).
+\end{enumerate}
+
+%======================================================================
+\section{Ograniczenia}
+%======================================================================
+
+\begin{itemize}
+  \item \textbf{Mały zbiór danych}: 8 obrazów w badaniu jakości i 60 coverów
+        $128\times128$ w steganalizie (20 na grupę), częściowo syntetycznych.
+        Przy 20 obrazach stego krok TPR wynosi 0,05, więc różnice rzędu
+        jednego obrazu nie są istotne statystycznie.
+  \item \textbf{Detektory dydaktyczne.} Silniejsze metody, takie jak test
+        $\chi^2$, analiza RS, SPA czy klasyfikatory uczone, mogą inaczej
+        rozróżniać LSB-1 i LSB-2, np.\ wykorzystując strukturę bitu~1.
+  \item \textbf{Osadzanie sekwencyjne bez klucza.} Wiadomość zawsze zaczyna
+        się w lewym górnym rogu. Przy małym ładunku powoduje to zależność
+        wyników od lokalnej treści obrazu (\code{edges}, \code{kwadrat*}).
+        Nie badaliśmy permutacji pozycji ani LSB matching ($\pm1$).
+  \item \textbf{SSIM uproszczony} (okno jednorodne $7\times7$ zamiast
+        gaussowskiego), więc nadaje się tylko do porównań względnych.
+\end{itemize}
+
+%======================================================================
+\section*{Źródła}
+\addcontentsline{toc}{section}{Źródła}
+%======================================================================
+
+\begin{thebibliography}{99}
+\bibitem{lab} Materiały laboratoryjne kursu \emph{Cyfrowe znaki wodne
+  i steganografia}: Lab~1 (LSB, ramka HMAC, \code{lab1.py}), Lab~2 (DCT,
+  obrazy \code{texture}, \code{edges}, \code{gradient}), Lab~3 (steganaliza
+  histogramowa, zbiór coverów $128\times128$).
+\bibitem{cox} I.~J.~Cox, M.~L.~Miller, J.~A.~Bloom, J.~Fridrich, T.~Kalker,
+  \emph{Digital Watermarking and Steganography}, 2nd ed., Morgan Kaufmann, 2008.
+\bibitem{fridrich} J.~Fridrich, \emph{Steganography in Digital Media:
+  Principles, Algorithms, and Applications}, Cambridge University Press, 2009.
+\bibitem{chan} C.-K.~Chan, L.~M.~Cheng, „Hiding data in images by simple LSB
+  substitution”, \emph{Pattern Recognition}, 37(3), s.~469--474, 2004.
+\end{thebibliography}
+
+\end{document}
